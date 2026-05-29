@@ -96,25 +96,7 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 	internal void OnServerStarted()
 	{
 		RustServerMetricsLoader.__serverStarted = true;
-
-		Debug.Log($"[ServerMetrics]: Applying Startup Patches");
-		var assembly = GetType().Assembly;
-
-		var harmonyInstance = HarmonyLoader.loadedMods.FirstOrDefault(x => x.Assembly == assembly)?.Harmony.harmonyObject;
-		if (harmonyInstance == null)
-		{
-			RustServerMetricsLoader.__harmonyInstance ??= new Harmony("RustServerMetrics" + "PATCH");
-			harmonyInstance = RustServerMetricsLoader.__harmonyInstance;
-		}
-
-		var nestedTypes = assembly.GetTypes();
-		foreach (var nestedType in nestedTypes)
-		{
-			if (nestedType.GetCustomAttribute<DelayedHarmonyPatchAttribute>(false) == null) continue;
-
-			var patchProcessor = new PatchClassProcessor((Harmony)harmonyInstance, nestedType);
-			Debug.Log(patchProcessor.Patch() == null ? $"[ServerMetrics]: Failed to apply patch: {nestedType.Name}" : $"[ServerMetrics]: Applied Startup Patch: {nestedType.Name}");
-		}
+		Debug.Log("[ServerMetrics]: FPS-only test build, skipping startup patches");
 	}
 
 	public override void Awake()
@@ -141,14 +123,7 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 
 	public void StartLoggingMetrics()
 	{
-		InvokeRepeating(LogNetworkUpdates, UnityEngine.Random.Range(0.25f, 0.75f), 0.5f);
-
-		InvokeRepeating(ServerInvokes.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
-		InvokeRepeating(ServerRpcCalls.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
-		InvokeRepeating(ServerConsoleCommands.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
-		InvokeRepeating(WorkQueueTimes.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
-		InvokeRepeating(ServerUpdate.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
-		InvokeRepeating(TimeWarnings.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
+		// FPS-only test build: Performance_FPSTimer_Patch drives the only metric upload.
 	}
 
 	#endregion
@@ -156,19 +131,10 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 
 	internal void OnPlayerInit(BasePlayer player)
 	{
-		if (!Ready) return;
-		if (!Configuration.GatherPlayerMetrics) return;
-		var action = new Action(() => GatherPlayerSecondStats(player));
-		if (_playerStatsActions.TryGetValue(player.userID, out var existingAction))
-			player.CancelInvoke(existingAction);
-		_playerStatsActions[player.userID] = action;
-		player.InvokeRepeating(action, UnityEngine.Random.Range(0.5f, 1.5f), 1f);
 	}
 
 	internal void OnPlayerDisconnected(BasePlayer player)
 	{
-		if (!Ready) return;
-		if (!Configuration.GatherPlayerMetrics) return;
 		if (_playerStatsActions.TryGetValue(player.userID, out var action))
 			player.CancelInvoke(action);
 		_playerStatsActions.Remove(player.userID);
@@ -177,178 +143,31 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 
 	internal void OnNetWritePacketID(Message.Type messageType)
 	{
-		if (!Ready)
-		{
-			return;
-		}
-
-		_lastMessageType = messageType;
 	}
 
 	internal void OnNetWriteSend(NetWrite write, SendInfo sendInfo)
 	{
-		if (!Ready)
-		{
-			return;
-		}
-
-		var data = _networkUpdates[_lastMessageType];
-		if (sendInfo.connection != null)
-		{
-			data.Count++;
-			data.Bytes += write.Length;
-		}
-		else if (sendInfo.connections != null)
-		{
-			var count = sendInfo.connections.Count;
-			data.Count += count;
-			data.Bytes += write.Length * count;
-		}
 	}
 
 	internal void OnOxidePluginMetrics(Dictionary<string, double> metrics)
 	{
-		if (!Ready) return;
-		if (metrics.Count < 1) return;
-
-		foreach (var metric in metrics)
-		{
-			UploadPacket("oxide_plugins", metric, (builder, report) =>
-			{
-				builder.Append(",plugin=\"");
-				AppendPluginNameSanitized(builder, report.Key);
-				builder.Append("\" hookTime=");
-				builder.Append(report.Value);
-			});
-		}
 	}
 
 	internal void OnCarbonModuleMetrics(Dictionary<string, double> metrics)
 	{
-		if (!Ready) return;
-		if (metrics.Count < 1) return;
-
-		foreach (var metric in metrics)
-		{
-			UploadPacket("carbon_modules", metric, (builder, report) =>
-			{
-				builder.Append(",module=\"");
-				builder.Append(PLUGIN_NAME_REGEX.Replace(report.Key, string.Empty));
-				builder.Append("\" hookTime=");
-				builder.Append(report.Value);
-			});
-		}
 	}
 
 	internal bool OnClientPerformanceReport(PerformanceReport clientPerformanceReport)
 	{
-		if (clientPerformanceReport.request_id != _performanceReportRequestId) return false;
-
-		UploadPacket("client_performance", clientPerformanceReport, (builder, report) =>
-		{
-			builder.Append(",steamid=");
-			builder.Append(report.user_id);
-			builder.Append(" memory=");
-			builder.Append(report.memory_system);
-			builder.Append("i,fps=");
-			builder.Append(report.fps);
-		});
-
-		return true;
+		return false;
 	}
 
 	private void GatherPlayerSecondStats(BasePlayer player)
 	{
-		if (!player.IsReceivingSnapshot)
-		{
-			_perfReportDelayCounter.TryGetValue(player.userID, out var perfReportCounter);
-			if (perfReportCounter < 4)
-			{
-				_perfReportDelayCounter[player.userID] = perfReportCounter + 1;
-			}
-			else
-			{
-				_perfReportDelayCounter[player.userID] = 0;
-				player.ClientRPCPlayer(null, player, "GetPerformanceReport", "legacy", _performanceReportRequestId);
-			}
-		}
-
-		UploadPacket("connection_latency", player, (builder, basePlayer) =>
-		{
-			var ip = basePlayer.net.connection.ipaddress;
-
-			builder.Append(",steamid=");
-			builder.Append(basePlayer.UserIDString);
-			builder.Append(",ip=");
-			builder.Append(ip[..ip.LastIndexOf(':')]);
-			builder.Append(" ping=");
-			builder.Append(Net.sv.GetAveragePing(basePlayer.net.connection));
-			builder.Append("i,packet_loss=");
-			builder.Append(Net.sv.GetStat(basePlayer.net.connection, BaseNetwork.StatTypeLong.PacketLossLastSecond));
-			builder.Append("i ");
-		});
 	}
 
 	private void LogNetworkUpdates()
 	{
-		if (_networkUpdates.Count < 1) return;
-		var serverTag = Configuration.ServerTag;
-		var epochNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-		_stringBuilder.Clear();
-		_stringBuilder.Append("network_updates,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" ");
-
-		var enumerator = _networkUpdates.GetEnumerator();
-		if (enumerator.MoveNext())
-		{
-			var networkUpdate = enumerator.Current;
-			var key = MessageTypeNames[networkUpdate.Key];
-			var value = networkUpdate.Value;
-			// Count first named {type}
-			_stringBuilder.Append(key);
-			_stringBuilder.Append("=");
-			_stringBuilder.Append(value.Count);
-			_stringBuilder.Append("i");
-			value.Count = 0;
-
-			// Bytes second named as "{type}_bytes"
-			_stringBuilder.Append(",");
-			_stringBuilder.Append(key);
-			_stringBuilder.Append("_bytes");
-			_stringBuilder.Append("=");
-			_stringBuilder.Append(value.Bytes);
-			_stringBuilder.Append("i");
-			value.Bytes = 0;
-
-			while (enumerator.MoveNext())
-			{
-				networkUpdate = enumerator.Current;
-				key = MessageTypeNames[networkUpdate.Key];
-				value = networkUpdate.Value;
-
-				// Count first named {type}
-				_stringBuilder.Append(",");
-				_stringBuilder.Append(key);
-				_stringBuilder.Append("=");
-				_stringBuilder.Append(value.Count);
-				_stringBuilder.Append("i");
-				value.Count = 0;
-
-				// Bytes second named as "{type}_bytes"
-				_stringBuilder.Append(",");
-				_stringBuilder.Append(key);
-				_stringBuilder.Append("_bytes");
-				_stringBuilder.Append("=");
-				_stringBuilder.Append(value.Bytes);
-				_stringBuilder.Append("i");
-				value.Bytes = 0;
-			}
-		}
-
-		_stringBuilder.Append(" ");
-		_stringBuilder.Append(epochNow);
-		_reportUploader.AddToSendBuffer(_stringBuilder.ToString());
 	}
 
 	internal void OnPerformanceReportGenerated()
@@ -381,78 +200,6 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.Append(",average=");
 		_stringBuilder.Append(current.frameRateAverage);
 		_stringBuilder.Append(" ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		_stringBuilder.Append("frametime,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" instant=");
-		_stringBuilder.Append(current.frameTime);
-		_stringBuilder.Append(",average=");
-		_stringBuilder.Append(current.frameTimeAverage);
-		_stringBuilder.Append(" ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		_stringBuilder.Append("memory,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" used=");
-		_stringBuilder.Append(GetMemoryUsage(current));
-		_stringBuilder.Append("i,collections=");
-		_stringBuilder.Append(current.memoryCollections);
-		_stringBuilder.Append("i,allocations=");
-		_stringBuilder.Append(current.memoryAllocations);
-		_stringBuilder.Append("i,gc=");
-		_stringBuilder.Append(current.gcTriggered);
-		_stringBuilder.Append(" ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		_stringBuilder.Append("tasks,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" load_balancer=");
-		_stringBuilder.Append(current.loadBalancerTasks);
-		_stringBuilder.Append("i,invoke_handler=");
-		_stringBuilder.Append(current.invokeHandlerTasks);
-		_stringBuilder.Append("i,workshop_skins_queue=");
-		_stringBuilder.Append(current.workshopSkinsQueued);
-		_stringBuilder.Append("i ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		var bytesReceivedLastSecond = Net.sv.GetStat(null, BaseNetwork.StatTypeLong.BytesReceived_LastSecond);
-		var bytesSentLastSecond = Net.sv.GetStat(null, BaseNetwork.StatTypeLong.BytesSent_LastSecond);
-		var packetLossLastSecond = Net.sv.GetStat(null, BaseNetwork.StatTypeLong.PacketLossLastSecond);
-
-		_stringBuilder.Append("network,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" bytes_received=");
-		_stringBuilder.Append(bytesReceivedLastSecond);
-		_stringBuilder.Append("i,bytes_sent=");
-		_stringBuilder.Append(bytesSentLastSecond);
-		_stringBuilder.Append("i,packet_loss=");
-		_stringBuilder.Append(packetLossLastSecond);
-		_stringBuilder.Append("i ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		_stringBuilder.Append("players,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" count=");
-		_stringBuilder.Append(BasePlayer.activePlayerList.Count);
-		_stringBuilder.Append("i,joining=");
-		_stringBuilder.Append(ServerMgr.Instance.connectionQueue.Joining);
-		_stringBuilder.Append("i,queued=");
-		_stringBuilder.Append(ServerMgr.Instance.connectionQueue.Queued);
-		_stringBuilder.Append("i ");
-		_stringBuilder.Append(epochNow);
-		_stringBuilder.Append("\n");
-
-		_stringBuilder.Append("entities,server=");
-		_stringBuilder.Append(serverTag);
-		_stringBuilder.Append(" count=");
-		_stringBuilder.Append(BaseNetworkable.serverEntities.Count);
-		_stringBuilder.Append("i ");
 		_stringBuilder.Append(epochNow);
 
 		_reportUploader.AddToSendBuffer(_stringBuilder.ToString());
@@ -605,11 +352,6 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		else if (!Ready)
 		{
 			Ready = true;
-			foreach (var player in BasePlayer.activePlayerList)
-			{
-				OnPlayerInit(player);
-			}
-
 			StartLoggingMetrics();
 		}
 		arg.ReplyWith("[ServerMetrics]: Configuration reloaded");

@@ -3,6 +3,7 @@ using System.Reflection;
 using API.Assembly;
 using API.Events;
 using HarmonyLib;
+using RustServerMetrics.HarmonyPatches;
 using UnityEngine;
 
 namespace RustServerMetrics;
@@ -17,7 +18,7 @@ public class RustServerMetricsLoader : IModulePackage
 
 	public void Awake(System.EventArgs args)
 	{
-		Carbon.Logger.Log($"[ServerMetrics]: Carbon Community version {typeof(RustServerMetricsLoader).Assembly.GetName().Version} [module]");
+		Carbon.Logger.Log($"[ServerMetrics]: Carbon Community version {typeof(RustServerMetricsLoader).Assembly.GetName().Version} [module] FPS-only test");
 	}
 
 	public void OnLoaded(System.EventArgs args)
@@ -27,7 +28,9 @@ public class RustServerMetricsLoader : IModulePackage
 
 		Carbon.Community.Runtime.Events.Subscribe(CarbonEvent.HookValidatorRefreshed, _ =>
 		{
-			Carbon.Components.Harmony.PatchAll(Assembly.GetExecutingAssembly());
+			RustServerMetricsLoader.__harmonyInstance ??= new Harmony("RustServerMetricsFPSOnlyPATCH");
+			var patchProcessor = new PatchClassProcessor(RustServerMetricsLoader.__harmonyInstance, typeof(Performance_FPSTimer_Patch));
+			Debug.Log(patchProcessor.Patch() == null ? "[ServerMetrics]: Failed to apply FPS patch" : "[ServerMetrics]: Applied FPS-only patch");
 
 			MetricsLogger.Initialize();
 		});
